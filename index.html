@@ -1,0 +1,376 @@
+<title>Raymarched ASCII Heart</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap">
+<style>
+/* Deliberately one world: a warm terminal. Every colour explicit so the page
+   holds on any host ground, light mode included. */
+:root{
+  --void:#0A0507;
+  --void-2:#140A0E;
+  --dim:#5A3A44;
+  --label:#8C5C69;
+  --hot:#FF6285;
+  --mono:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box;}
+html,body{height:100%;}
+body{
+  margin:0; background:var(--void); color:var(--label);
+  font-family:var(--mono); overflow:hidden;
+  -webkit-font-smoothing:antialiased;
+}
+/* a faint warm bloom behind the render, like phosphor spill */
+.glow{
+  position:fixed; inset:0; z-index:0; pointer-events:none;
+  background:
+    radial-gradient(circle at 50% 48%, rgba(224,27,69,.15) 0%, rgba(224,27,69,.05) 34%, transparent 62%),
+    radial-gradient(circle at 50% 100%, rgba(255,98,133,.07) 0%, transparent 55%);
+}
+/* scanlines, very subtle */
+.scan{
+  position:fixed; inset:0; z-index:3; pointer-events:none; opacity:.16;
+  background:repeating-linear-gradient(0deg, rgba(0,0,0,.65) 0 1px, transparent 1px 3px);
+}
+
+#screen{
+  position:fixed; inset:0; z-index:2;
+  display:grid; place-content:center;
+  cursor:grab; touch-action:none; user-select:none;
+}
+#screen.dragging{ cursor:grabbing; }
+#art{
+  margin:0; font-family:var(--mono); font-weight:500;
+  font-size:clamp(7px,1.35vw,13px); line-height:1.02;
+  letter-spacing:0; white-space:pre; text-align:left;
+}
+/* shading ramp — character AND colour both encode luminance */
+.c1{color:#5E0A1E}.c2{color:#7A0F27}.c3{color:#97142F}.c4{color:#B41838}
+.c5{color:#D01F42}.c6{color:#E5274E}.c7{color:#F2456A}.c8{color:#FF6285}
+.c9{color:#FF87A2}.c10{color:#FFA9BE}
+.c11{color:#FFCCD8; text-shadow:0 0 7px rgba(255,140,170,.55)}
+.c12{color:#FFF0F4; text-shadow:0 0 10px rgba(255,190,208,.8)}
+
+/* ── renderer readout ───────────────────────────────── */
+.hud{
+  position:fixed; top:0; left:0; right:0; z-index:4; pointer-events:none;
+  display:flex; gap:18px; flex-wrap:wrap; align-items:baseline;
+  padding:14px clamp(14px,3vw,26px);
+  font-size:.66rem; letter-spacing:.11em; text-transform:uppercase; color:var(--dim);
+}
+.hud b{ color:var(--label); font-weight:500; }
+.hud .name{ color:var(--hot); font-weight:700; letter-spacing:.16em; }
+.hud .eq{
+  text-transform:none; letter-spacing:.02em; color:var(--dim);
+  margin-left:auto; font-size:.64rem;
+}
+.foot{
+  position:fixed; bottom:0; left:0; right:0; z-index:4;
+  padding:14px clamp(14px,3vw,26px);
+  display:flex; gap:16px; align-items:center; justify-content:center; flex-wrap:wrap;
+  font-size:.64rem; letter-spacing:.13em; text-transform:uppercase; color:var(--dim);
+}
+.foot kbd{
+  font-family:var(--mono); font-size:.95em; color:var(--label);
+  border:1px solid #2E1A20; border-radius:3px; padding:2px 6px; background:var(--void-2);
+}
+.foot button{
+  font-family:var(--mono); font-size:inherit; letter-spacing:.13em; text-transform:uppercase;
+  color:var(--label); background:var(--void-2); border:1px solid #2E1A20; border-radius:3px;
+  padding:5px 12px; cursor:pointer; transition:color .2s, border-color .2s;
+}
+.foot button:hover{ color:var(--hot); border-color:#5A2230; }
+.foot button:focus-visible{ outline:2px solid var(--hot); outline-offset:2px; }
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);}
+</style>
+
+<div class="glow"></div>
+
+<div class="hud">
+  <span class="name">heart.sdf</span>
+  <span>res <b id="h-res">—</b></span>
+  <span>rays <b id="h-rays">—</b></span>
+  <span>fps <b id="h-fps">—</b></span>
+  <span class="eq">(x&sup2; + &#8542;y&sup2; + z&sup2; &minus; 1)&sup3; &minus; x&sup2;z&sup3; &minus; &#8319;/&#8320;&#8320;y&sup2;z&sup3; = 0</span>
+</div>
+
+<div id="screen">
+  <pre id="art" aria-hidden="true"></pre>
+  <p class="sr">A three-dimensional heart surface rendered in ASCII characters, lit and slowly rotating.</p>
+</div>
+
+<div class="scan"></div>
+
+<div class="foot">
+  <span><kbd>drag</kbd> to spin</span>
+  <button id="beat" aria-pressed="true">beat: on</button>
+  <button id="ramp">ramp</button>
+</div>
+
+<script>
+(() => {
+  "use strict";
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const art = document.getElementById("art");
+  const screen = document.getElementById("screen");
+  const hRes = document.getElementById("h-res");
+  const hRays = document.getElementById("h-rays");
+  const hFps = document.getElementById("h-fps");
+
+  /* ── shading ramps: dark -> bright. index 0 is the void ──
+     Character and colour are quantised INDEPENDENTLY: the ramp can be any
+     length, while colour always spans the LEVELS css classes (.c1 … .c12). */
+  const RAMPS = [
+    " .,-~:;=!*#$@",
+    " .`':;+=xX$&@",
+    " ..::--==+**#%@",
+    " ░▒▓█"
+  ];
+  const LEVELS = 12;               // must match the .c1 … .c12 rules above
+  let rampIx = 0;
+  let RAMP = RAMPS[0];
+
+  /* ── the surface ─────────────────────────────────────
+     Taubin heart, with our Y as the vertical axis:
+       (x² + 9/4·z² + y² − 1)³ − x²y³ − 9/80·z²y³
+     Negative inside, positive outside. `inv` scales the
+     body for the heartbeat.                              */
+  let inv = 1;
+  function F(x, y, z){
+    const X = x*inv, Y = y*inv, Z = z*inv;
+    const a = X*X + 2.25*Z*Z + Y*Y - 1;
+    const y3 = Y*Y*Y;
+    return a*a*a - X*X*y3 - 0.1125*Z*Z*y3;
+  }
+
+  const R_BOUND = 1.62;          // bounding sphere
+  const CAM_Z   = -4.3;
+  const STEP    = 0.026;
+  const EPS     = 0.0045;
+
+  /* light: upper-left, toward the viewer */
+  const LX = -0.52, LY = 0.70, LZ = -0.49;
+  const ln = Math.hypot(LX, LY, LZ);
+  const lx = LX/ln, ly = LY/ln, lz = LZ/ln;
+
+  let cols = 0, rows = 0, stepX = 0, stepY = 0;
+  let charW = 8, charH = 16;
+  let yaw = 0.5, pitch = 0.12, dragYaw = 0, dragPitch = 0;
+  let beating = true, hits = 0;
+
+  /* ── measure the character cell ─────────────────────── */
+  function measure(){
+    const p = document.createElement("pre");
+    p.style.cssText = "position:absolute;visibility:hidden;margin:0;white-space:pre;";
+    p.style.font = getComputedStyle(art).font;
+    p.style.lineHeight = getComputedStyle(art).lineHeight;
+    p.textContent = "X".repeat(80) + "\n" + "X\n".repeat(9);
+    document.body.appendChild(p);
+    const r = p.getBoundingClientRect();
+    charW = r.width / 80;
+    charH = r.height / 10;
+    p.remove();
+    if (!isFinite(charW) || charW <= 0) charW = 8;
+    if (!isFinite(charH) || charH <= 0) charH = 16;
+  }
+
+  // dropped a notch at a time if a device can't keep up (never raised, so it
+  // settles instead of oscillating)
+  let quality = 1;
+
+  function layout(){
+    measure();
+    const availW = innerWidth  * 0.94;
+    const availH = innerHeight * 0.80;
+    cols = Math.max(24, Math.min(Math.round(160*quality), Math.floor(availW / charW * quality)));
+    rows = Math.max(14, Math.min(Math.round(76*quality),  Math.floor(availH / charH * quality)));
+    // world units per cell, chosen so the body always fits both axes
+    const half = 1.78;
+    const ar = charH / charW;                    // cell is ~2x taller than wide
+    const s = Math.max(2*half/cols, 2*half/(rows*ar));
+    stepX = s;
+    stepY = s * ar;
+    hRes.textContent = cols + "×" + rows;
+  }
+
+  /* ── one frame ──────────────────────────────────────── */
+  const out = [];
+  function render(t){
+    const cy = Math.cos(yaw + dragYaw), sy = Math.sin(yaw + dragYaw);
+    const pt = pitch + dragPitch;
+    const cp = Math.cos(pt), sp = Math.sin(pt);
+
+    // heartbeat: a quick thump, then a softer second one (lub-dub)
+    let scale = 1;
+    if (beating && !reduce){
+      const T = 1.12, u = (t/1000) % T;
+      const thump = Math.exp(-Math.pow(u/0.085, 2)) * 0.105
+                  + Math.exp(-Math.pow((u-0.27)/0.115, 2)) * 0.062;
+      scale = 1 + thump;
+    }
+    inv = 1/scale;
+
+    hits = 0;
+    out.length = 0;
+
+    for (let j = 0; j < rows; j++){
+      const v = (j + 0.5 - rows/2) * stepY * -1;   // screen y grows downward
+      let line = "", run = -1, buf = "";
+
+      for (let i = 0; i < cols; i++){
+        const u = (i + 0.5 - cols/2) * stepX;
+
+        // perspective ray from the camera through (u, v, 0)
+        let dx = u, dy = v, dz = -CAM_Z;
+        const dl = Math.hypot(dx, dy, dz);
+        dx /= dl; dy /= dl; dz /= dl;
+
+        // ray vs bounding sphere, so we never march empty space
+        const ox = 0, oy = 0, oz = CAM_Z;
+        const b = ox*dx + oy*dy + oz*dz;
+        const c0 = ox*ox + oy*oy + oz*oz - R_BOUND*R_BOUND;
+        const disc = b*b - c0;
+
+        let ci = 0, ch = " ";
+        if (disc > 0){
+          const sd = Math.sqrt(disc);
+          let t0 = -b - sd, t1 = -b + sd;
+          if (t1 > 0){
+            if (t0 < 0) t0 = 0;
+            let prevT = t0, prev = null, hitT = -1;
+
+            for (let tt = t0; tt <= t1; tt += STEP){
+              const px = ox + dx*tt, py = oy + dy*tt, pz = oz + dz*tt;
+              // world -> local: undo yaw about Y, then pitch about X
+              const x1 =  cy*px - sy*pz;
+              const z1 =  sy*px + cy*pz;
+              const y2 =  cp*py + sp*z1;
+              const z2 = -sp*py + cp*z1;
+              const f = F(x1, y2, z2);
+              if (prev !== null && prev > 0 && f <= 0){ hitT = tt; break; }
+              prev = f; prevT = tt;
+            }
+
+            if (hitT >= 0){
+              // bisect the bracket for a clean silhouette
+              let a = prevT, bb = hitT;
+              for (let k = 0; k < 18; k++){
+                const m = (a + bb) * 0.5;
+                const px = ox + dx*m, py = oy + dy*m, pz = oz + dz*m;
+                const x1 =  cy*px - sy*pz;
+                const z1 =  sy*px + cy*pz;
+                const y2 =  cp*py + sp*z1;
+                const z2 = -sp*py + cp*z1;
+                (F(x1, y2, z2) > 0) ? (a = m) : (bb = m);
+              }
+              const tH = (a + bb) * 0.5;
+              const px = ox + dx*tH, py = oy + dy*tH, pz = oz + dz*tH;
+              const x1 =  cy*px - sy*pz;
+              const z1 =  sy*px + cy*pz;
+              const y2 =  cp*py + sp*z1;
+              const z2 = -sp*py + cp*z1;
+
+              // gradient -> outward normal, in local space
+              let nx = F(x1+EPS, y2, z2) - F(x1-EPS, y2, z2);
+              let ny = F(x1, y2+EPS, z2) - F(x1, y2-EPS, z2);
+              let nz = F(x1, y2, z2+EPS) - F(x1, y2, z2-EPS);
+              const nl = Math.hypot(nx, ny, nz) || 1e-9;
+              nx /= nl; ny /= nl; nz /= nl;
+
+              // local -> world: pitch about X, then yaw about Y
+              const gy =  cp*ny - sp*nz;
+              const gz1 = sp*ny + cp*nz;
+              const wx =  cy*nx + sy*gz1;
+              const wz = -sy*nx + cy*gz1;
+              const wy =  gy;
+
+              const diff = Math.max(0, wx*lx + wy*ly + wz*lz);
+              // Blinn-Phong highlight against the view direction
+              let hx = lx - dx, hy = ly - dy, hz = lz - dz;
+              const hl = Math.hypot(hx, hy, hz) || 1e-9;
+              const spec = Math.pow(Math.max(0, (hx/hl)*wx + (hy/hl)*wy + (hz/hl)*wz), 22);
+              const facing = Math.abs(wx*dx + wy*dy + wz*dz);
+              const rim = Math.pow(1 - facing, 2.6) * 0.42;
+
+              let inten = 0.07 + 0.80*diff + 0.62*spec + rim;
+              inten = Math.max(0, Math.min(1, inten));
+              // character from the ramp, colour from the css levels
+              ch = RAMP[1 + Math.min(RAMP.length - 2, Math.floor(inten * (RAMP.length - 1)))];
+              ci = 1 + Math.min(LEVELS - 1, Math.floor(inten * LEVELS));
+              hits++;
+            }
+          }
+        }
+
+        // group neighbours of equal colour into one span
+        if (ci !== run){
+          if (buf) line += (run > 0) ? `<span class="c${run}">${buf}</span>` : buf;
+          buf = ""; run = ci;
+        }
+        buf += ch;
+      }
+      if (buf) line += (run > 0) ? `<span class="c${run}">${buf}</span>` : buf;
+      out.push(line);
+    }
+
+    art.innerHTML = out.join("\n");
+    hRays.textContent = hits.toLocaleString();
+  }
+
+  /* ── loop + fps ─────────────────────────────────────── */
+  let last = performance.now(), acc = 0, frames = 0;
+  function loop(now){
+    const dt = Math.min(80, now - last); last = now;
+    if (!reduce) yaw += dt * 0.00042;
+    pitch = 0.1 + (reduce ? 0 : Math.sin(now * 0.00031) * 0.2);
+    render(now);
+    acc += dt; frames++;
+    if (acc >= 500){
+      const fps = Math.round(frames * 1000 / acc);
+      hFps.textContent = fps;
+      // struggling? shed resolution once, then settle
+      if (fps < 24 && quality > 0.55){
+        quality = Math.max(0.55, quality - 0.15);
+        layout();
+      }
+      acc = 0; frames = 0;
+    }
+    requestAnimationFrame(loop);
+  }
+
+  /* ── drag to spin ───────────────────────────────────── */
+  let down = false, lastX = 0, lastY = 0;
+  screen.addEventListener("pointerdown", e => {
+    down = true; lastX = e.clientX; lastY = e.clientY;
+    screen.classList.add("dragging");
+    screen.setPointerCapture(e.pointerId);
+  });
+  screen.addEventListener("pointermove", e => {
+    if (!down) return;
+    dragYaw   += (e.clientX - lastX) * 0.0085;
+    dragPitch += (e.clientY - lastY) * 0.0062;
+    dragPitch = Math.max(-1.15, Math.min(1.15, dragPitch));
+    lastX = e.clientX; lastY = e.clientY;
+  });
+  const release = () => { down = false; screen.classList.remove("dragging"); };
+  screen.addEventListener("pointerup", release);
+  screen.addEventListener("pointercancel", release);
+
+  /* ── controls ───────────────────────────────────────── */
+  const beatBtn = document.getElementById("beat");
+  beatBtn.addEventListener("click", () => {
+    beating = !beating;
+    beatBtn.textContent = "beat: " + (beating ? "on" : "off");
+    beatBtn.setAttribute("aria-pressed", String(beating));
+  });
+  document.getElementById("ramp").addEventListener("click", () => {
+    rampIx = (rampIx + 1) % RAMPS.length;
+    RAMP = RAMPS[rampIx];
+  });
+
+  addEventListener("resize", layout);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(layout);
+  layout();
+  requestAnimationFrame(loop);
+})();
+</script>
